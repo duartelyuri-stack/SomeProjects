@@ -4,13 +4,15 @@ export const SEATS_PER_ROW = 10
 export const SEAT_LABEL_PATTERN = /^[A-H]([1-9]|10)$/
 export const WHATSAPP_PATTERN = /^8[2-7]\d{7}$/
 export const CINEMA_TIME_ZONE = 'Africa/Maputo'
+export const SEAT_HOLD_SECONDS = 5 * 60
 
 export type PaymentMethod = 'mpesa' | 'emola' | 'card'
 export type ShowtimeFormat = '2D' | '3D'
 export type OrderStatus = 'pending' | 'paid' | 'cancelled'
 export type DataSource = 'supabase' | 'mock'
+export type MovieVisibility = 'em_cartaz' | 'em_breve' | 'oculto'
 
-/** Row of `public.movies`. `synopsis` and `banner_url` exist only in the mock catalog. */
+/** Row of `public.movies`. `synopsis`, `banner_url`, and `visibility` extend the local/CMS catalog. */
 export type Movie = {
   id: string
   title: string
@@ -20,6 +22,9 @@ export type Movie = {
   poster_url: string | null
   synopsis?: string
   banner_url?: string
+  visibility?: MovieVisibility
+  default_screen?: string
+  is_featured?: boolean
 }
 
 /** Row of `public.showtimes`. */
@@ -42,19 +47,24 @@ export type Catalog = {
 export type IssuedTicket = {
   seat_label: string
   qr_token: string
+  used?: boolean
+  used_at?: string
 }
 
 export type Booking = {
   order_id: string
+  fallback_code?: string
   status: OrderStatus
   total_mzn: number
   buyer_name: string
   whatsapp: string
+  email?: string
   payment_method: PaymentMethod
   movie: Movie
   showtime: Showtime
   tickets: IssuedTicket[]
   source: DataSource
+  created_at?: string
 }
 
 export type CreateBookingInput = {
@@ -62,6 +72,7 @@ export type CreateBookingInput = {
   seat_labels: string[]
   buyer_name: string
   whatsapp: string
+  email?: string
   payment_method: PaymentMethod
 }
 
@@ -76,7 +87,13 @@ export const PAYMENT_METHODS: PaymentMethod[] = ['mpesa', 'emola', 'card']
 export const PAYMENT_LABELS: Record<PaymentMethod, string> = {
   mpesa: 'M-Pesa',
   emola: 'e-Mola',
-  card: 'Cartão',
+  card: 'VISA / Mastercard',
+}
+
+export const VISIBILITY_LABELS: Record<MovieVisibility, string> = {
+  em_cartaz: 'Em Cartaz',
+  em_breve: 'Em Breve',
+  oculto: 'Oculto',
 }
 
 export function formatDuration(minutes: number) {
@@ -102,12 +119,84 @@ const dateFormatter = new Intl.DateTimeFormat('pt-PT', {
   timeZone: CINEMA_TIME_ZONE,
 })
 
+const maputoPartsFormatter = new Intl.DateTimeFormat('en-US', {
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+  hour: '2-digit',
+  minute: '2-digit',
+  weekday: 'short',
+  hour12: false,
+  timeZone: CINEMA_TIME_ZONE,
+})
+
+const PT_WEEKDAYS: Record<string, string> = {
+  Sun: 'DOMINGO',
+  Mon: 'SEGUNDA',
+  Tue: 'TERÇA',
+  Wed: 'QUARTA',
+  Thu: 'QUINTA',
+  Fri: 'SEXTA',
+  Sat: 'SÁBADO',
+}
+
+const PT_SHORT_MONTHS = [
+  'JAN',
+  'FEV',
+  'MAR',
+  'ABR',
+  'MAI',
+  'JUN',
+  'JUL',
+  'AGO',
+  'SET',
+  'OUT',
+  'NOV',
+  'DEZ',
+]
+
+function safeDate(iso: string) {
+  const d = new Date(iso)
+  return Number.isNaN(d.getTime()) ? new Date() : d
+}
+
 export function formatTime(iso: string) {
-  return timeFormatter.format(new Date(iso))
+  return timeFormatter.format(safeDate(iso))
 }
 
 export function formatDateLabel(iso: string) {
-  return dateFormatter.format(new Date(iso))
+  return dateFormatter.format(safeDate(iso))
+}
+
+/** Formats e.g. "SÁBADO, 19 DEZ" in Africa/Maputo timezone. */
+export function formatCheckoutDateBanner(iso: string) {
+  const parts = maputoPartsFormatter.formatToParts(safeDate(iso))
+  const get = (type: string) => parts.find((p) => p.type === type)?.value ?? ''
+  const weekday = PT_WEEKDAYS[get('weekday')] ?? get('weekday').toUpperCase()
+  const day = Number(get('day'))
+  const monthIdx = Math.max(0, Number(get('month')) - 1)
+  const month = PT_SHORT_MONTHS[monthIdx] ?? ''
+  return `${weekday}, ${day} ${month}`
+}
+
+/** Extracts YYYY-MM-DD and HH:mm in Africa/Maputo for date/time inputs. */
+export function toMaputoDateAndTime(iso: string) {
+  const parts = maputoPartsFormatter.formatToParts(safeDate(iso))
+  const get = (type: string) => parts.find((p) => p.type === type)?.value ?? ''
+  const hour = get('hour') === '24' ? '00' : get('hour')
+  return {
+    date: `${get('year')}-${get('month')}-${get('day')}`,
+    time: `${hour}:${get('minute')}`,
+  }
+}
+
+/** Converts YYYY-MM-DD + HH:mm (Maputo UTC+2) to an ISO string safely. */
+export function fromMaputoDateAndTime(date: string, time: string) {
+  const [rawH = '18', rawM = '00'] = time.split(':')
+  const hh = rawH.replace(/\D/g, '').padStart(2, '0').slice(0, 2)
+  const mm = rawM.replace(/\D/g, '').padStart(2, '0').slice(0, 2)
+  const parsed = new Date(`${date.trim()}T${hh}:${mm}:00+02:00`)
+  return Number.isNaN(parsed.getTime()) ? new Date().toISOString() : parsed.toISOString()
 }
 
 const MAPUTO_UTC_OFFSET_MS = 2 * 60 * 60 * 1000
@@ -121,8 +210,29 @@ export function maputoDayBounds(now = new Date()) {
   return { start, end }
 }
 
+export function sanitizePosterUrl(url: string | null | undefined): string {
+  if (!url) return '/placeholder.svg'
+  const trimmed = url.trim()
+  if (!trimmed) return '/placeholder.svg'
+  if (trimmed.startsWith('/') && !trimmed.startsWith('//')) {
+    return trimmed
+  }
+  if (trimmed.startsWith('data:image/')) {
+    return trimmed
+  }
+  if (trimmed.startsWith('https://') || trimmed.startsWith('http://')) {
+    try {
+      const parsed = new URL(trimmed)
+      if (parsed.hostname) return parsed.toString()
+    } catch {
+      return '/placeholder.svg'
+    }
+  }
+  return '/placeholder.svg'
+}
+
 export function posterSrc(movie: Movie) {
-  return movie.poster_url || '/placeholder.svg'
+  return sanitizePosterUrl(movie.poster_url)
 }
 
 export function sortSeats(seats: string[]) {
@@ -137,4 +247,12 @@ export function lowestPrice(showtimes: Showtime[]) {
 
 export function formatsOf(showtimes: Showtime[]) {
   return [...new Set(showtimes.map((s) => s.format))].sort().join(' · ')
+}
+
+export function fallbackCodeFromOrderId(orderId: string) {
+  let hash = 0
+  for (let i = 0; i < orderId.length; i++) {
+    hash = (hash * 31 + orderId.charCodeAt(i)) % 10000
+  }
+  return `NM-${String(1000 + (hash % 9000)).padStart(4, '0')}`
 }

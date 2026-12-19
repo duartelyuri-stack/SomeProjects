@@ -17,7 +17,7 @@ type HeroProps = {
 }
 
 export function Hero({ movie, onSelectShowtime }: HeroProps) {
-  const screen = movie.showtimes[0]?.screen_name
+  const screen = movie.showtimes[0]?.screen_name ?? movie.default_screen
   const formats = formatsOf(movie.showtimes)
   return (
     <section aria-labelledby="hero-title" className="relative isolate overflow-hidden">

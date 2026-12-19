@@ -1,7 +1,7 @@
 'use client'
 
 import Image from 'next/image'
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import useSWR from 'swr'
 import { ArrowLeft, CheckCircle2, Clock3, Loader2, X } from 'lucide-react'
 import { cn } from '@/lib/utils'
@@ -12,13 +12,15 @@ import {
   formatTime,
   MAX_SEATS,
   posterSrc,
+  SEAT_HOLD_SECONDS,
   sortSeats,
   type Booking,
   type CreateBookingError,
-  type Movie,
+  type MovieWithShowtimes,
   type Showtime,
 } from '@/lib/cinema'
 import { createBooking, getTakenSeats } from '@/lib/tickets'
+import { createClientBooking, getClientTakenSeats } from '@/lib/demo-store'
 import { Overlay } from './overlay'
 import { SeatMap } from './seat-map'
 import { CheckoutForm, type CheckoutData } from './checkout-form'
@@ -40,8 +42,10 @@ const BOOKING_ERRORS: Record<CreateBookingError, string> = {
 }
 
 type BookingDialogProps = {
-  movie: Movie
+  movie: MovieWithShowtimes
   showtime: Showtime
+  catalogMovies: MovieWithShowtimes[]
+  useClientStore: boolean
   soldSeats: string[]
   onClose: () => void
   onPurchased: (booking: Booking) => void
@@ -51,6 +55,8 @@ type BookingDialogProps = {
 export function BookingDialog({
   movie,
   showtime,
+  catalogMovies,
+  useClientStore,
   soldSeats,
   onClose,
   onPurchased,
@@ -60,14 +66,40 @@ export function BookingDialog({
   const [selected, setSelected] = useState<string[]>([])
   const [booking, setBooking] = useState<Booking | null>(null)
   const [notice, setNotice] = useState('')
+  const [holdSecondsLeft, setHoldSecondsLeft] = useState(SEAT_HOLD_SECONDS - 1)
+  const [isPaying, setIsPaying] = useState(false)
 
   const {
     data: takenSeats,
     error: seatsError,
     mutate: refreshSeats,
-  } = useSWR(['taken-seats', showtime.id], ([, id]) => getTakenSeats(id))
+  } = useSWR(['taken-seats', showtime.id, useClientStore ? 'local' : 'server'], ([, id]) =>
+    useClientStore ? Promise.resolve(getClientTakenSeats(id)) : getTakenSeats(id),
+  )
 
   const occupied = useMemo(() => new Set([...(takenSeats ?? []), ...soldSeats]), [takenSeats, soldSeats])
+
+  useEffect(() => {
+    if (step !== 'checkout') return
+    const timer = window.setInterval(() => {
+      setHoldSecondsLeft((prev) => {
+        if (prev <= 1) {
+          window.clearInterval(timer)
+          return 0
+        }
+        return prev - 1
+      })
+    }, 1000)
+    return () => window.clearInterval(timer)
+  }, [step])
+
+  useEffect(() => {
+    if (step === 'checkout' && holdSecondsLeft === 0 && !isPaying) {
+      setSelected([])
+      setNotice('O tempo de reserva de 5 minutos expirou. Os lugares foram libertados — selecione novamente.')
+      setStep('seats')
+    }
+  }, [step, holdSecondsLeft, isPaying])
 
   const time = formatTime(showtime.starts_at)
   const dateLabel = formatDateLabel(showtime.starts_at)
@@ -89,14 +121,26 @@ export function BookingDialog({
     setSelected(sortSeats([...selected, seat]))
   }
 
+  function proceedToCheckout() {
+    if (selected.length === 0) return
+    setNotice('')
+    setHoldSecondsLeft(SEAT_HOLD_SECONDS - 1)
+    setStep('checkout')
+  }
+
   async function handlePay(data: CheckoutData): Promise<string | null> {
-    const result = await createBooking({
+    const input = {
       showtime_id: showtime.id,
       seat_labels: selected,
       buyer_name: data.name,
       whatsapp: data.phone,
+      email: data.email,
       payment_method: data.method,
-    })
+    }
+
+    const result = useClientStore
+      ? createClientBooking(input, catalogMovies)
+      : await createBooking(input)
 
     if (!result.ok) {
       if (result.error === 'seats_taken') {
@@ -110,8 +154,13 @@ export function BookingDialog({
       return BOOKING_ERRORS[result.error]
     }
 
-    setBooking(result.booking)
-    onPurchased(result.booking)
+    const paidBooking: Booking = {
+      ...result.booking,
+      status: 'paid',
+    }
+
+    setBooking(paidBooking)
+    onPurchased(paidBooking)
     setStep('confirmed')
     return null
   }
@@ -124,8 +173,9 @@ export function BookingDialog({
         {step === 'checkout' ? (
           <button
             type="button"
+            disabled={isPaying}
             onClick={() => setStep('seats')}
-            className="grid size-9 shrink-0 place-items-center rounded-full transition-colors hover:bg-secondary"
+            className="grid size-9 shrink-0 place-items-center rounded-full transition-colors hover:bg-secondary disabled:opacity-40"
             aria-label="Voltar à escolha de lugares"
           >
             <ArrowLeft className="size-4" />
@@ -170,6 +220,14 @@ export function BookingDialog({
       <div className="flex-1 overflow-y-auto">
         {step === 'seats' && (
           <div className="px-3 py-8 sm:px-6">
+            {notice && (
+              <p
+                role="alert"
+                className="mx-auto mb-6 max-w-xl rounded-xl border border-primary/40 bg-primary/10 px-4 py-3 text-center text-sm font-medium text-primary"
+              >
+                {notice}
+              </p>
+            )}
             {seatsError ? (
               <div className="flex flex-col items-center gap-3 py-16 text-center" role="alert">
                 <p className="text-sm text-muted-foreground">Não foi possível carregar os lugares desta sessão.</p>
@@ -194,7 +252,14 @@ export function BookingDialog({
 
         {step === 'checkout' && (
           <div className="grid gap-8 px-4 py-8 sm:px-6 md:grid-cols-[1fr_280px]">
-            <CheckoutForm total={total} onSubmit={handlePay} />
+            <CheckoutForm
+              showtime={showtime}
+              seats={selected}
+              total={total}
+              holdSecondsLeft={holdSecondsLeft}
+              onProcessingChange={setIsPaying}
+              onSubmit={handlePay}
+            />
             <OrderSummary
               movie={movie}
               showtime={showtime}
@@ -215,16 +280,15 @@ export function BookingDialog({
                 <CheckCircle2 aria-hidden="true" className="size-10 text-primary" />
               )}
               <h3 className="font-display text-3xl font-bold uppercase tracking-tight text-balance">
-                {isPending ? 'Reserva registada' : 'Compra confirmada'}
+                {isPending ? 'Reserva registada' : 'Pagamento Confirmado'}
               </h3>
-              <p className="max-w-sm text-sm leading-relaxed text-muted-foreground text-pretty">
-                {isPending
-                  ? `Obrigado, ${booking.buyer_name.split(' ')[0]}! Os seus lugares estão guardados. O bilhete fica válido assim que o pagamento ${booking.payment_method === 'card' ? 'por cartão' : 'no telemóvel'} for confirmado.`
-                  : `Obrigado, ${booking.buyer_name.split(' ')[0]}! Enviámos o bilhete para +258 ${booking.whatsapp} via WhatsApp.`}
+              <p className="max-w-md text-sm leading-relaxed text-muted-foreground text-pretty">
+                Confirmação enviada por Email/WhatsApp. Lembrete automático 2 horas antes da sessão. Alteração de
+                sessão gratuita até 2h antes do filme.
               </p>
-              {booking.source === 'mock' && (
-                <p className="rounded-full bg-secondary px-3 py-1 text-xs text-muted-foreground">Modo demonstração</p>
-              )}
+              <span className="rounded-full border border-border bg-secondary/70 px-3 py-1 text-xs text-muted-foreground">
+                Protótipo de Demonstração
+              </span>
             </div>
             <DigitalTicket booking={booking} />
             <div className="flex flex-wrap justify-center gap-3">
@@ -254,7 +318,6 @@ export function BookingDialog({
               ? `${selected.length} lugares selecionados: ${selected.join(', ')}. Total ${formatMZN(total)}.`
               : 'Nenhum lugar selecionado.'}
           </p>
-          {notice && <p className="mb-2 text-xs text-primary">{notice}</p>}
           <div className="flex flex-wrap items-center gap-4">
             <div className="min-w-0 flex-1">
               <p className="text-xs text-muted-foreground">
@@ -284,7 +347,7 @@ export function BookingDialog({
             <button
               type="button"
               disabled={selected.length === 0}
-              onClick={() => setStep('checkout')}
+              onClick={proceedToCheckout}
               className="h-12 w-full rounded-xl bg-primary px-8 font-semibold text-primary-foreground transition-all hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-40 sm:w-auto"
             >
               Continuar
@@ -304,7 +367,7 @@ function OrderSummary({
   seats,
   total,
 }: {
-  movie: Movie
+  movie: MovieWithShowtimes
   showtime: Showtime
   dateLabel: string
   time: string

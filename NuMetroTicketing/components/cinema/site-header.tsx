@@ -44,6 +44,7 @@ export function SiteHeader({ query, onQueryChange, ticketCount, onOpenTickets }:
               value={query}
               onChange={(e) => onQueryChange(e.target.value)}
               placeholder="Pesquisar filme ou género…"
+              suppressHydrationWarning
               className="h-10 w-full rounded-full border bg-secondary/60 pl-9 pr-4 text-sm text-foreground placeholder:text-muted-foreground transition-colors focus:border-primary focus:bg-secondary focus:outline-none"
             />
           </div>

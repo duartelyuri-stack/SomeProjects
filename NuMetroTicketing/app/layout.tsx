@@ -1,7 +1,8 @@
-import { Analytics } from '@vercel/analytics/next'
 import type { Metadata, Viewport } from 'next'
 import { Barlow_Condensed, Inter } from 'next/font/google'
 import './globals.css'
+
+const Analytics = () => null
 
 const inter = Inter({ subsets: ['latin'], variable: '--font-inter' })
 const barlow = Barlow_Condensed({

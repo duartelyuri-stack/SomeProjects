@@ -1,0 +1,13 @@
+{
+  "name": "some-projects",
+  "private": true,
+  "workspaces": [
+    "NuMetroTicketing"
+  ],
+  "scripts": {
+    "dev": "cd NuMetroTicketing && NEXT_BIN=./node_modules/.bin/next; [ -x \"$NEXT_BIN\" ] || NEXT_BIN=../node_modules/.bin/next; exec \"$NEXT_BIN\" dev -p 3000 -H 0.0.0.0",
+    "build": "npm --prefix NuMetroTicketing run build",
+    "start": "npm --prefix NuMetroTicketing run start",
+    "lint": "npm --prefix NuMetroTicketing run lint"
+  }
+}

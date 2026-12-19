@@ -6,6 +6,7 @@ import { QRCodeCanvas } from 'qrcode.react'
 import { Download } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import {
+  fallbackCodeFromOrderId,
   formatDateLabel,
   formatDuration,
   formatMZN,
@@ -16,7 +17,7 @@ import {
 } from '@/lib/cinema'
 
 export function orderReference(booking: Booking) {
-  return booking.order_id.replace(/^mock-order-/, '').replace(/-/g, '').slice(0, 8).toUpperCase()
+  return booking.fallback_code ?? fallbackCodeFromOrderId(booking.order_id)
 }
 
 export function DigitalTicket({ booking }: { booking: Booking }) {
@@ -87,7 +88,7 @@ export function DigitalTicket({ booking }: { booking: Booking }) {
     ctx.drawImage(qr, w / 2 - 130, 640, 260, 260)
 
     ctx.fillStyle = '#f7f6f3'
-    ctx.font = 'bold 26px monospace'
+    ctx.font = 'bold 28px monospace'
     ctx.textAlign = 'center'
     ctx.fillText(`${reference} · ${ticket.seat_label}`, w / 2, 965)
 
@@ -169,11 +170,15 @@ export function DigitalTicket({ booking }: { booking: Booking }) {
           <span aria-hidden="true" className="absolute -left-3 -top-3 size-6 rounded-full bg-card" />
           <span aria-hidden="true" className="absolute -right-3 -top-3 size-6 rounded-full bg-card" />
           <div className="flex flex-col items-center gap-3">
-            {isPending && (
+            {isPending ? (
               <p className="rounded-full bg-primary/15 px-3 py-1 text-xs font-semibold text-primary">
                 Pagamento pendente
               </p>
-            )}
+            ) : ticket.used ? (
+              <p className="rounded-full bg-destructive/15 px-3 py-1 text-xs font-semibold text-destructive">
+                Bilhete Utilizado
+              </p>
+            ) : null}
             <div className="rounded-xl bg-foreground p-3">
               <QRCodeCanvas
                 ref={qrRef}
@@ -186,11 +191,17 @@ export function DigitalTicket({ booking }: { booking: Booking }) {
                 aria-label={`Código QR do lugar ${ticket.seat_label}`}
               />
             </div>
-            <p className="font-mono text-lg font-semibold tracking-widest">
-              {reference} · {ticket.seat_label}
-            </p>
+            <div className="flex flex-col items-center gap-1 rounded-lg border bg-secondary/45 px-4 py-2 text-center">
+              <span className="text-[11px] uppercase tracking-wider text-muted-foreground">
+                Código manual de entrada
+              </span>
+              <p className="font-mono text-xl font-bold tracking-widest text-primary">
+                {reference}
+              </p>
+              <span className="text-xs text-muted-foreground">Cadeira {ticket.seat_label}</span>
+            </div>
             <p className="text-center text-xs text-muted-foreground">
-              Mostre este código à entrada da sala. Chegue 15 minutos antes.
+              Mostre o QR ou indique o código {reference} à entrada da sala. Chegue 15 minutos antes.
             </p>
           </div>
         </div>

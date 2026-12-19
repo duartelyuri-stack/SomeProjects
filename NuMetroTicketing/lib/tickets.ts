@@ -4,6 +4,7 @@ import { randomBytes } from 'node:crypto'
 import { getAdminClient, getPublicClient } from './supabase/server'
 import { buildMockCatalog, isMockId, mockTakenSeats } from './mock-data'
 import {
+  fallbackCodeFromOrderId,
   MAX_SEATS,
   maputoDayBounds,
   PAYMENT_METHODS,
@@ -159,10 +160,12 @@ function createMockBooking(input: CreateBookingInput): CreateBookingResult {
   if (clash.length) return { ok: false, error: 'seats_taken', takenSeats: [...taken] }
 
   const { showtimes: _showtimes, ...movieRow } = movie
+  const orderId = `mock-order-${randomBytes(6).toString('hex')}`
   return {
     ok: true,
     booking: {
-      order_id: `mock-order-${randomBytes(6).toString('hex')}`,
+      order_id: orderId,
+      fallback_code: fallbackCodeFromOrderId(orderId),
       status: 'paid',
       total_mzn: showtime.price_mzn * input.seat_labels.length,
       buyer_name: input.buyer_name,
